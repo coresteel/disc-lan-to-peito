@@ -182,6 +182,16 @@ create policy "apagar mensagens" on public.messages
   for delete to authenticated
   using (user_id = auth.uid() or public.is_admin());
 
+-- Permissões de acesso às tabelas (projetos novos do Supabase não dão
+-- isso automaticamente). Só usuários logados; o RLS acima filtra o resto.
+grant usage on schema public to authenticated;
+grant select, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.channels to authenticated;
+grant select, insert, delete on public.messages to authenticated;
+grant execute on function public.is_approved(), public.is_admin(),
+                          public.admin_list_users() to authenticated;
+revoke all on public.profiles, public.channels, public.messages from anon;
+
 -- ---------------------------------------------------------------------
 -- 4. REALTIME
 -- ---------------------------------------------------------------------

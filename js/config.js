@@ -10,8 +10,8 @@ export const APP_NAME = 'Resenha';
 //  - anon public key (ou "publishable key")
 // Essa chave PODE ficar pública no GitHub: quem protege os dados são as
 // regras de segurança (RLS) criadas pelo supabase/schema.sql.
-export const SUPABASE_URL = 'https://SEU-PROJETO.supabase.co';
-export const SUPABASE_ANON_KEY = 'COLE-AQUI-SUA-CHAVE-ANON';
+export const SUPABASE_URL = 'https://esiokwvfimvzbzmfbrhu.supabase.co';
+export const SUPABASE_ANON_KEY = 'sb_publishable_GWRKJ8tT74HGnx9stY-s-g_aGVGRlCR';
 
 // Servidores que ajudam os computadores a se encontrarem na internet.
 // STUN (gratuito) resolve a maioria das redes. Para redes corporativas,
