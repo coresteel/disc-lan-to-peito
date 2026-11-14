@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1e1f22" />
+  <title>Resenha</title>
+  <link rel="preconnect" href="https://esm.sh" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- Carregando -->
+  <section id="loading-screen" class="screen"><div class="spinner"></div></section>
+
+  <!-- Login / Cadastro -->
+  <section id="auth-screen" class="screen hidden">
+    <div class="auth-card">
+      <div class="brand"><span class="brand-logo">R</span><h1 class="app-name">Resenha</h1></div>
+      <p class="muted">Chat, chamadas e compartilhamento de tela com a sua turma.</p>
+      <div id="auth-tabs" class="tabs">
+        <button type="button" data-mode="login" class="active">Entrar</button>
+        <button type="button" data-mode="signup">Criar conta</button>
+      </div>
+      <form id="auth-form">
+        <label class="field hidden" id="username-field">Nome de usuário
+          <input id="auth-username" maxlength="32" autocomplete="nickname" />
+        </label>
+        <label class="field">E-mail
+          <input id="auth-email" type="email" required autocomplete="email" />
+        </label>
+        <label class="field">Senha
+          <input id="auth-password" type="password" required minlength="6" autocomplete="current-password" />
+        </label>
+        <p id="auth-msg" class="form-msg hidden"></p>
+        <button id="auth-submit" class="btn primary block" type="submit">Entrar</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Aguardando aprovação / bloqueado -->
+  <section id="waiting-screen" class="screen hidden">
+    <div class="auth-card center">
+      <div class="waiting-icon">⏳</div>
+      <h1 id="waiting-title">Aguardando aprovação</h1>
+      <p id="waiting-text" class="muted"></p>
+      <div class="row">
+        <button id="waiting-check" class="btn primary">Verificar agora</button>
+        <button id="waiting-logout" class="btn ghost">Sair</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Aplicativo -->
+  <div id="app" class="screen hidden">
+    <aside class="sidebar">
+      <header class="server-header">
+        <span class="app-name">Resenha</span>
+        <button id="btn-admin" class="icon-btn hidden" title="Liberar usuários">
+          <i data-icon="shield"></i><span id="pending-badge" class="badge hidden"></span>
+        </button>
+      </header>
+
+      <nav class="channel-list">
+        <div class="category">
+          <span>Canais de texto</span>
+          <button class="icon-btn small add-channel hidden" data-kind="text" title="Criar canal de texto"><i data-icon="plus"></i></button>
+        </div>
+        <ul id="text-channels"></ul>
+        <div class="category">
+          <span>Canais de voz</span>
+          <button class="icon-btn small add-channel hidden" data-kind="voice" title="Criar canal de voz"><i data-icon="plus"></i></button>
+        </div>
+        <ul id="voice-channels"></ul>
+      </nav>
+
+      <div id="voice-bar" class="voice-bar hidden">
+        <div class="voice-info">
+          <strong class="ok">Voz conectada</strong>
+          <span id="voice-channel-name"></span>
+        </div>
+        <button id="vb-leave" class="icon-btn danger" title="Desconectar"><i data-icon="phone-off"></i></button>
+      </div>
+
+      <footer class="user-panel">
+        <span id="me-avatar"></span>
+        <div class="me-info" id="me-info" title="Clique para mudar seu nome">
+          <strong id="me-name"></strong>
+          <small id="me-status">Online</small>
+        </div>
+        <button id="btn-mic" class="icon-btn" title="Microfone"><i data-icon="mic"></i></button>
+        <button id="btn-deafen" class="icon-btn" title="Áudio"><i data-icon="headphones"></i></button>
+        <button id="btn-logout" class="icon-btn" title="Sair"><i data-icon="logout"></i></button>
+      </footer>
+    </aside>
+
+    <main class="main">
+      <header class="main-header">
+        <button id="btn-menu" class="icon-btn" title="Canais"><i data-icon="menu"></i></button>
+        <span id="header-title"></span>
+      </header>
+
+      <section id="chat-view" class="view hidden">
+        <div id="messages" class="messages"></div>
+        <form id="message-form" class="composer">
+          <textarea id="message-input" rows="1" maxlength="2000" placeholder="Mensagem"></textarea>
+          <button class="icon-btn" title="Enviar"><i data-icon="send"></i></button>
+        </form>
+      </section>
+
+      <section id="call-view" class="view hidden">
+        <div id="call-grid" class="call-grid"></div>
+        <div class="call-controls">
+          <button id="cc-mic" class="ctrl" title="Microfone"></button>
+          <button id="cc-cam" class="ctrl" title="Câmera"></button>
+          <button id="cc-screen" class="ctrl" title="Compartilhar tela"></button>
+          <button id="cc-leave" class="ctrl danger" title="Sair da chamada"><i data-icon="phone-off"></i></button>
+        </div>
+      </section>
+
+      <section id="empty-view" class="view"><p class="muted">Escolha um canal na barra lateral.</p></section>
+    </main>
+
+    <aside class="members">
+      <h3>Online — <span id="online-count">0</span></h3>
+      <ul id="members-online"></ul>
+      <h3>Offline — <span id="offline-count">0</span></h3>
+      <ul id="members-offline"></ul>
+    </aside>
+  </div>
+
+  <!-- Painel de administração -->
+  <dialog id="admin-dialog">
+    <div class="dialog-head">
+      <div><h2>Usuários</h2><small id="admin-summary" class="muted"></small></div>
+      <button class="icon-btn" data-close title="Fechar"><i data-icon="x"></i></button>
+    </div>
+    <div id="admin-list" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Criar canal -->
+  <dialog id="channel-dialog">
+    <form id="channel-form">
+      <div class="dialog-head"><h2 id="channel-dialog-title">Criar canal</h2></div>
+      <div class="dialog-body">
+        <label class="field">Nome do canal
+          <input id="channel-name" maxlength="40" required autocomplete="off" />
+        </label>
+        <input id="channel-kind" type="hidden" value="text" />
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn primary">Criar canal</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
