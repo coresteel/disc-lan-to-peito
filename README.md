@@ -8,6 +8,16 @@ App estilo Discord, simples e direto:
 - **Canais de voz** com chamada de áudio, câmera e **compartilhamento de tela** (com áudio do sistema no Chrome/Edge)
 - Indicador de quem está falando, quem está em cada sala e quem está online
 - Painel de admin: liberar, bloquear e tornar admin
+- **Mensagens**: editar, responder, apagar, reações com emoji, fixar, busca, formatação (`**negrito**`, `*itálico*`, `__sublinhado__`, `~~riscado~~`, `||spoiler||`, `` `código` ``, `> citação`), links clicáveis e emojis grandes
+- **Anexos**: imagens, vídeos e arquivos de até 10 MB (botão +, colar com Ctrl+V ou arrastar para o chat)
+- **Menções** com `@nome` (com autocompletar) e `@everyone`, "fulano está digitando…"
+- **Não lidas**: canal em negrito, contador vermelho de menções, número na aba e notificação na área de trabalho
+- **Mensagens diretas** (privado entre duas pessoas)
+- **Perfil**: foto, "sobre mim", status (Disponível, Ausente, Não perturbe, Invisível) e status personalizado; fica "Ausente" sozinho depois de 10 min parado
+- **Voz**: volume individual de cada pessoa, escolha do microfone e da saída de áudio, supressão de ruído e atalhos (`Ctrl+Shift+M` / `Ctrl+Shift+D`)
+- Admin pode editar o nome e o **tópico** dos canais
+
+> **Atualizando de uma versão anterior?** Rode o `supabase/schema.sql` inteiro de novo no SQL Editor. Ele só acrescenta o que falta (tabelas, colunas, regras e o armazenamento de arquivos) e não apaga nada.
 
 Não tem build nem servidor próprio: é um site estático (HTML + CSS + JS) que roda direto no **GitHub Pages**. O Supabase guarda os dados e faz a "apresentação" entre os participantes. O áudio e o vídeo vão **direto de um computador para o outro** (WebRTC peer-to-peer), sem passar por servidor, o que deixa o atraso o menor possível.
 
@@ -16,7 +26,9 @@ resenha/
 ├── index.html          ← página única do app
 ├── css/style.css       ← visual
 ├── js/config.js        ← ⚠️ SUAS CHAVES DO SUPABASE VÃO AQUI
-├── js/app.js           ← login, canais, chat, admin
+├── js/app.js           ← login, canais, chat, DMs, perfil, admin
+├── js/markdown.js      ← formatação das mensagens
+├── js/emoji.js         ← seletor de emojis
 ├── js/call.js          ← chamadas e tela compartilhada (WebRTC)
 ├── js/supabase.js      ← conexão com o Supabase
 ├── js/icons.js         ← ícones
@@ -91,8 +103,14 @@ Em 1–2 minutos o site fica em `https://SEU-USUARIO.github.io/resenha/`.
 | **Compartilhar a tela** | Botão de monitor na chamada → escolha tela, janela ou aba. Para enviar o som, marque "Compartilhar áudio" |
 | Tela cheia | Passe o mouse no vídeo → botão no canto, ou dê dois cliques |
 | Voltar ao chat sem sair da chamada | Clique num canal de texto. A barra verde "Voz conectada" continua lá |
-| Criar / excluir canais (admin) | Botão **+** ao lado de "Canais de texto/voz" / lixeira ao passar o mouse |
-| Trocar seu nome | Clique no seu nome, embaixo à esquerda |
+| Criar / editar / excluir canais (admin) | Botão **+** ao lado de "Canais de texto/voz" / engrenagem e lixeira ao passar o mouse |
+| Reagir, responder, editar, fixar, apagar | Passe o mouse na mensagem → barra no canto direito. Seta ↑ com a caixa vazia edita a sua última mensagem |
+| Mandar arquivo | Botão **+** na caixa de texto, Ctrl+V ou arrastar para o chat |
+| Mensagem direta | Clique em alguém na lista de membros → **Enviar mensagem** (ou **+** em "Mensagens diretas") |
+| Mensagens fixadas / buscar | Ícone 📌 e campo **Buscar** no topo do chat |
+| Mudar status | Clique na sua foto, embaixo à esquerda |
+| Nome, foto, sobre mim, microfone, notificações | Engrenagem embaixo à esquerda (ou clique no seu nome) |
+| Volume de uma pessoa na chamada | Passe o mouse no quadro dela → alto-falante no canto |
 
 ---
 
@@ -103,7 +121,8 @@ Em 1–2 minutos o site fica em `https://SEU-USUARIO.github.io/resenha/`.
 - **Redes difíceis (TURN)**: alguns usuários (redes de empresa, alguns 4G/5G, roteadores restritivos) não conseguem conexão direta e aparecem como "sem conexão". A solução é adicionar um **servidor TURN** em `ICE_SERVERS` no `js/config.js`. Opções: Metered, Cloudflare (TURN) ou um `coturn` próprio numa VPS. Para uso em grupo fechado, credenciais fixas no config resolvem. Para uso público, prefira credenciais temporárias.
 - **Compartilhar tela no celular**: o iPhone/iPad não permite compartilhar a tela pelo navegador, e o Android tem suporte limitado. No celular dá para entrar, falar, ouvir, usar a câmera e **assistir** às telas compartilhadas.
 - **Navegadores**: Chrome, Edge, Firefox e Safari recentes. O áudio do sistema na tela compartilhada só funciona no Chrome/Edge.
-- **Plano grátis do Supabase**: sobra para um grupo pequeno/médio. Ele só é usado para chat e para conectar as chamadas; o vídeo em si não passa por lá.
+- **Plano grátis do Supabase**: sobra para um grupo pequeno/médio. Ele só é usado para chat e para conectar as chamadas; o vídeo em si não passa por lá. Os anexos ocupam o armazenamento (1 GB no plano grátis); as fotos de perfil são reduzidas para 256 px antes de enviar.
+- **Privacidade dos anexos**: os arquivos ficam num bucket público. O link tem um código aleatório (ninguém "adivinha"), mas quem receber o link consegue abrir, inclusive anexos de mensagens diretas.
 
 ## Testar no seu computador
 O navegador só libera microfone/câmera em `https://` ou em `localhost`:

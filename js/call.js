@@ -15,7 +15,11 @@ import { ICE_SERVERS } from './config.js';
 const SPEAKING_THRESHOLD = 0.03;
 
 export class Call {
-  constructor({ channelId, user, micOn = true, onUpdate, onError, onPeerJoin, onPeerLeave }) {
+  constructor({
+    channelId, user, micOn = true, onUpdate, onError, onPeerJoin, onPeerLeave,
+    micDeviceId = '', outputDeviceId = '', noiseSuppression = true, echoCancellation = true,
+    volumeFor = () => 1,
+  }) {
     this.channelId = channelId;
     this.user = user;                 // { id, name }
     this.id = crypto.randomUUID();    // id desta sessão (permite a mesma conta em 2 abas)
@@ -26,6 +30,12 @@ export class Call {
     this.screenStream = null;
     this.peers = new Map();           // sessionId -> peer
     this.audioEls = new Map();        // streamId -> <audio>
+    this.audioPeer = new Map();       // streamId -> sessionId de quem enviou
+    this.micDeviceId = micDeviceId;
+    this.outputDeviceId = outputDeviceId;
+    this.noiseSuppression = noiseSuppression;
+    this.echoCancellation = echoCancellation;
+    this.volumeFor = volumeFor;       // userId -> 0..1 (volume escolhido para cada pessoa)
     this.meters = new Map();          // chave -> medidor de volume
     this.speaking = new Set();
     this.onUpdate = onUpdate || (() => {});
@@ -98,12 +108,29 @@ export class Call {
   }
 
   // ------------------------------------------------------------ controles
+  async getMic() {
+    const constraints = () => ({
+      audio: {
+        echoCancellation: this.echoCancellation,
+        noiseSuppression: this.noiseSuppression,
+        autoGainControl: true,
+        ...(this.micDeviceId ? { deviceId: { exact: this.micDeviceId } } : {}),
+      },
+      video: false,
+    });
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints());
+    } catch (e) {
+      // microfone escolhido foi desconectado: usa o padrão do sistema
+      if (!this.micDeviceId || !['OverconstrainedError', 'NotFoundError'].includes(e?.name)) throw e;
+      this.micDeviceId = '';
+      return navigator.mediaDevices.getUserMedia(constraints());
+    }
+  }
+
   async openMic() {
     try {
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
+      this.micStream = await this.getMic();
       this.micStream.getAudioTracks().forEach((t) => { t.enabled = this.micOn; });
       this.addMeter('local', this.micStream, this.id);
       for (const peer of this.peers.values()) this.addStreamToPeer(peer, this.micStream);
@@ -189,6 +216,50 @@ export class Call {
     for (const el of this.audioEls.values()) el.muted = value;
   }
 
+  // Troca o microfone (ou as opções de áudio) sem sair da chamada
+  async updateMic({ deviceId = this.micDeviceId, noiseSuppression = this.noiseSuppression,
+    echoCancellation = this.echoCancellation } = {}) {
+    Object.assign(this, { micDeviceId: deviceId, noiseSuppression, echoCancellation });
+    if (!this.micStream) return;
+    let fresh;
+    try { fresh = await this.getMic(); } catch {
+      this.onError('Não foi possível usar esse microfone.');
+      return;
+    }
+    if (this.closed || !this.micStream) { fresh.getTracks().forEach((t) => t.stop()); return; }
+    const [newTrack] = fresh.getAudioTracks();
+    const [oldTrack] = this.micStream.getAudioTracks();
+    newTrack.enabled = this.micOn;
+    for (const peer of this.peers.values()) {
+      const sender = oldTrack && peer.senders.get(oldTrack.id);
+      if (!sender) continue;
+      await sender.replaceTrack(newTrack).catch(() => {});
+      peer.senders.delete(oldTrack.id);
+      peer.senders.set(newTrack.id, sender);
+    }
+    // mantém o mesmo MediaStream (o id publicado para os outros não muda)
+    if (oldTrack) { this.micStream.removeTrack(oldTrack); oldTrack.stop(); }
+    this.micStream.addTrack(newTrack);
+    const m = this.meters.get('local');
+    if (m) { try { m.src.disconnect(); } catch { /* */ } this.meters.delete('local'); }
+    this.addMeter('local', this.micStream, this.id);
+  }
+
+  // Saída de áudio (fone/caixa de som), onde o navegador permite
+  setOutput(deviceId) {
+    this.outputDeviceId = deviceId;
+    for (const el of this.audioEls.values()) el.setSinkId?.(deviceId).catch(() => {});
+  }
+
+  // Aplica o volume escolhido para cada pessoa
+  applyVolumes() {
+    for (const [streamId, el] of this.audioEls) {
+      const userId = this.meta(this.audioPeer.get(streamId))?.userId;
+      const v = userId ? Number(this.volumeFor(userId)) : 1;
+      el.volume = Math.min(1, Math.max(0, Number.isFinite(v) ? v : 1));
+    }
+  }
+
   // ------------------------------------------------------------ estado
   publishState() {
     if (!this.ch || this.closed) return Promise.resolve();
@@ -244,6 +315,7 @@ export class Call {
       if (this.initialSync) this.onPeerJoin();
     }
     this.initialSync = true;
+    this.applyVolumes();
     this.emit();
   }
 
@@ -392,14 +464,18 @@ export class Call {
     el.autoplay = true;
     el.srcObject = stream;
     el.muted = this.deafened;
+    if (this.outputDeviceId) el.setSinkId?.(this.outputDeviceId).catch(() => {});
     el.play().catch(() => {});
     this.audioEls.set(stream.id, el);
+    this.audioPeer.set(stream.id, peerId);
+    this.applyVolumes();
     this.addMeter(`${peerId}:${stream.id}`, stream, peerId);
   }
 
   removeAudio(streamId) {
     const el = this.audioEls.get(streamId);
     if (el) { el.pause(); el.srcObject = null; this.audioEls.delete(streamId); }
+    this.audioPeer.delete(streamId);
   }
 
   addMeter(key, stream, peerId) {
