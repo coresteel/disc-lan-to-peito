@@ -17,6 +17,7 @@
     <div class="auth-card">
       <div class="brand"><span class="brand-logo">R</span><h1 class="app-name">Resenha</h1></div>
       <p class="muted">Chat, chamadas e compartilhamento de tela com a sua turma.</p>
+      <div id="invite-banner" class="invite-banner hidden"></div>
       <div id="auth-tabs" class="tabs">
         <button type="button" data-mode="login" class="active">Entrar</button>
         <button type="button" data-mode="signup">Criar conta</button>
@@ -43,6 +44,10 @@
       <div class="waiting-icon">⏳</div>
       <h1 id="waiting-title">Aguardando aprovação</h1>
       <p id="waiting-text" class="muted"></p>
+      <form id="waiting-invite" class="waiting-invite">
+        <input id="waiting-invite-input" placeholder="Tem um convite? Cole o link aqui" autocomplete="off" />
+        <button class="btn primary small" type="submit">Usar convite</button>
+      </form>
       <div class="row">
         <button id="waiting-check" class="btn primary">Verificar agora</button>
         <button id="waiting-logout" class="btn ghost">Sair</button>
@@ -55,9 +60,12 @@
     <aside class="sidebar">
       <header class="server-header">
         <span class="app-name">Resenha</span>
-        <button id="btn-admin" class="icon-btn hidden" title="Liberar usuários">
-          <i data-icon="shield"></i><span id="pending-badge" class="badge hidden"></span>
-        </button>
+        <div class="header-btns">
+          <button id="btn-invite" class="icon-btn" title="Convidar pessoas"><i data-icon="user-plus"></i></button>
+          <button id="btn-admin" class="icon-btn hidden" title="Liberar usuários">
+            <i data-icon="shield"></i><span id="pending-badge" class="badge hidden"></span>
+          </button>
+        </div>
       </header>
 
       <nav class="channel-list">
@@ -79,11 +87,17 @@
       </nav>
 
       <div id="voice-bar" class="voice-bar hidden">
-        <div class="voice-info">
-          <strong class="ok">Voz conectada</strong>
-          <span id="voice-channel-name"></span>
+        <div class="voice-top">
+          <button id="vb-info" class="voice-info" title="Abrir a chamada">
+            <strong id="vb-status" class="ok">Voz conectada</strong>
+            <span id="voice-channel-name"></span>
+          </button>
+          <button id="vb-leave" class="icon-btn danger" title="Desconectar"><i data-icon="phone-off"></i></button>
         </div>
-        <button id="vb-leave" class="icon-btn danger" title="Desconectar"><i data-icon="phone-off"></i></button>
+        <div class="voice-actions">
+          <button id="vb-cam" class="vb-btn" title="Ligar câmera"><i data-icon="video"></i></button>
+          <button id="vb-screen" class="vb-btn" title="Transmitir tela"><i data-icon="screen"></i></button>
+        </div>
       </div>
 
       <footer class="user-panel">
@@ -141,7 +155,8 @@
         <div class="call-controls">
           <button id="cc-mic" class="ctrl" title="Microfone"></button>
           <button id="cc-cam" class="ctrl" title="Câmera"></button>
-          <button id="cc-screen" class="ctrl" title="Compartilhar tela"></button>
+          <button id="cc-screen" class="ctrl" title="Transmitir tela"></button>
+          <button id="cc-grid" class="ctrl hidden" title="Ver todos em grade"></button>
           <button id="cc-leave" class="ctrl danger" title="Sair da chamada"><i data-icon="phone-off"></i></button>
         </div>
       </section>
@@ -234,6 +249,15 @@
             <select id="set-out"></select>
           </label>
           <p id="set-devices-hint" class="muted small hidden">Os nomes dos aparelhos aparecem depois que você permite o uso do microfone (entre numa chamada uma vez).</p>
+          <h3>Modo de entrada</h3>
+          <label class="check"><input type="radio" name="set-mode" value="vad" id="set-mode-vad" /> Detecção de voz</label>
+          <label class="check"><input type="radio" name="set-mode" value="ptt" id="set-mode-ptt" /> Aperte para falar</label>
+          <div id="set-ptt-row" class="ptt-row hidden">
+            <span class="muted small">Tecla:</span>
+            <button type="button" id="set-ptt-key" class="btn ghost small"></button>
+            <span class="muted small">Funciona com a janela do Resenha em foco.</span>
+          </div>
+          <h3>Processamento de voz</h3>
           <label class="check"><input type="checkbox" id="set-noise" /> Supressão de ruído</label>
           <label class="check"><input type="checkbox" id="set-echo" /> Cancelamento de eco</label>
           <h3>Atalhos</h3>
@@ -250,6 +274,48 @@
             No status <strong>Não perturbe</strong> nada toca nem aparece.</p>
         </section>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Convidar amigos -->
+  <dialog id="invite-dialog">
+    <div class="dialog-head">
+      <div><h2>Convide amigos para o <span class="app-name">Resenha</span></h2>
+        <small class="muted">Quem criar a conta por este link entra direto, sem esperar aprovação.</small></div>
+      <button class="icon-btn" data-close title="Fechar"><i data-icon="x"></i></button>
+    </div>
+    <div class="dialog-body">
+      <label class="field">Envie este link para um amigo
+        <div class="copy-row">
+          <input id="invite-link" readonly placeholder="Gerando link…" />
+          <button type="button" id="invite-copy" class="btn primary">Copiar</button>
+        </div>
+      </label>
+      <div class="invite-opts">
+        <label class="field">Expira depois de
+          <select id="invite-hours">
+            <option value="1">1 hora</option>
+            <option value="6">6 horas</option>
+            <option value="12">12 horas</option>
+            <option value="24" selected>1 dia</option>
+            <option value="168">7 dias</option>
+            <option value="">Nunca</option>
+          </select>
+        </label>
+        <label class="field">Número máximo de usos
+          <select id="invite-uses">
+            <option value="">Sem limite</option>
+            <option value="1">1 uso</option>
+            <option value="5">5 usos</option>
+            <option value="10">10 usos</option>
+            <option value="25">25 usos</option>
+            <option value="100">100 usos</option>
+          </select>
+        </label>
+      </div>
+      <button type="button" id="invite-new" class="btn ghost small">Gerar novo link</button>
+      <h3 class="invite-list-title">Convites ativos</h3>
+      <div id="invite-list" class="invite-list"></div>
     </div>
   </dialog>
 

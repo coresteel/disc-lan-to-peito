@@ -64,6 +64,16 @@ create table if not exists public.channel_reads (
   primary key (user_id, channel_id)
 );
 
+-- Convites: quem cria a conta por um link de convite já entra liberado
+create table if not exists public.invites (
+  code        text primary key check (code ~ '^[a-z0-9]{6,16}$'),
+  created_by  uuid not null references public.profiles(id) on delete cascade,
+  max_uses    int check (max_uses is null or max_uses between 1 and 1000),
+  uses        int not null default 0,
+  expires_at  timestamptz,
+  created_at  timestamptz not null default now()
+);
+
 -- Colunas novas (também atualiza bancos criados com a versão anterior)
 alter table public.profiles add column if not exists avatar_url    text;
 alter table public.profiles add column if not exists bio           text;
@@ -124,9 +134,17 @@ create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
   first_user boolean;
+  invited boolean := false;
   uname text;
 begin
   select not exists (select 1 from public.profiles) into first_user;
+
+  -- Veio por um link de convite válido? Entra liberado e o convite conta um uso.
+  update public.invites set uses = uses + 1
+  where code = lower(trim(new.raw_user_meta_data ->> 'invite'))
+    and (expires_at is null or expires_at > now())
+    and (max_uses is null or uses < max_uses)
+  returning true into invited;
 
   uname := left(coalesce(nullif(trim(new.raw_user_meta_data ->> 'username'), ''),
                          split_part(new.email, '@', 1)), 32);
@@ -136,7 +154,7 @@ begin
 
   insert into public.profiles (id, username, status, is_admin)
   values (new.id, uname,
-          case when first_user then 'approved' else 'pending' end,
+          case when first_user or coalesce(invited, false) then 'approved' else 'pending' end,
           first_user)
   on conflict (id) do nothing;
 
@@ -154,7 +172,9 @@ create trigger on_auth_user_created
 create or replace function public.protect_profile()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if auth.uid() is not null and not public.is_admin() then
+  -- resenha.invite_ok só é ligado dentro de redeem_invite (não dá para chamar set_config pela API)
+  if auth.uid() is not null and not public.is_admin()
+     and coalesce(current_setting('resenha.invite_ok', true), '') <> '1' then
     new.status   := old.status;
     new.is_admin := old.is_admin;
   end if;
@@ -232,6 +252,59 @@ begin
     values (cid, auth.uid()), (cid, other);
   end if;
   return cid;
+end;
+$$;
+
+-- Cria um link de convite (qualquer membro liberado). hours/max_uses nulos = sem limite.
+create or replace function public.create_invite(hours int default 24, max_uses int default null)
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  c text;
+begin
+  if not public.is_approved() then
+    raise exception 'Sem permissão';
+  end if;
+  c := substr(replace(gen_random_uuid()::text, '-', ''), 1, 10);
+  insert into public.invites (code, created_by, max_uses, expires_at)
+  values (c, auth.uid(), max_uses,
+          case when hours is null then null else now() + make_interval(hours => hours) end);
+  return c;
+end;
+$$;
+
+-- Dados públicos de um convite (para a tela de login mostrar "fulano te convidou")
+create or replace function public.invite_info(c text)
+returns table (inviter text, inviter_avatar text, valid boolean)
+language sql stable security definer set search_path = public as $$
+  select p.username, p.avatar_url,
+         (i.expires_at is null or i.expires_at > now())
+           and (i.max_uses is null or i.uses < i.max_uses)
+  from public.invites i
+  join public.profiles p on p.id = i.created_by
+  where i.code = lower(trim(c));
+$$;
+
+-- Quem já tem conta "aguardando aprovação" usa um convite para entrar
+create or replace function public.redeem_invite(c text)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare
+  ok boolean;
+begin
+  if not exists (select 1 from public.profiles where id = auth.uid() and status = 'pending') then
+    return false;
+  end if;
+  update public.invites set uses = uses + 1
+  where code = lower(trim(c))
+    and (expires_at is null or expires_at > now())
+    and (max_uses is null or uses < max_uses)
+  returning true into ok;
+  if not coalesce(ok, false) then
+    return false;
+  end if;
+  perform set_config('resenha.invite_ok', '1', true);
+  update public.profiles set status = 'approved' where id = auth.uid();
+  perform set_config('resenha.invite_ok', '', true);
+  return true;
 end;
 $$;
 
@@ -395,6 +468,20 @@ create policy "tirar reação" on public.reactions
 drop policy if exists "ver participantes da dm" on public.dm_members;
 create policy "ver participantes da dm" on public.dm_members
   for select to authenticated using (public.is_dm_member(channel_id));
+
+-- invites: cada um vê/apaga os próprios convites; admin vê/apaga todos.
+-- Criar é só pela função create_invite.
+alter table public.invites enable row level security;
+drop policy if exists "ver convites" on public.invites;
+create policy "ver convites" on public.invites
+  for select to authenticated using (created_by = auth.uid() or public.is_admin());
+drop policy if exists "apagar convites" on public.invites;
+create policy "apagar convites" on public.invites
+  for delete to authenticated using (created_by = auth.uid() or public.is_admin());
+grant select, delete on public.invites to authenticated;
+revoke all on public.invites from anon;
+grant execute on function public.create_invite(int, int), public.redeem_invite(text) to authenticated;
+grant execute on function public.invite_info(text) to anon, authenticated;
 
 -- Permissões de acesso às tabelas (projetos novos do Supabase não dão
 -- isso automaticamente). Só usuários logados; o RLS acima filtra o resto.

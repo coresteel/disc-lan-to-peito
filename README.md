@@ -100,7 +100,10 @@ Em 1–2 minutos o site fica em `https://SEU-USUARIO.github.io/resenha/`.
 | Mutar / desmutar | Botão de microfone (embaixo à esquerda ou na chamada) |
 | Desativar o áudio dos outros | Botão de fone |
 | Ligar câmera | Botão de câmera na chamada |
-| **Compartilhar a tela** | Botão de monitor na chamada → escolha tela, janela ou aba. Para enviar o som, marque "Compartilhar áudio" |
+| **Convidar amigos** | Ícone de pessoa com **+** ao lado do nome do servidor → copie o link e mande |
+| **Transmitir a tela** | Botão de monitor na chamada (ou na barra "Voz conectada") → escolha a qualidade → tela, janela ou aba. Para enviar o som, marque "Compartilhar áudio" |
+| Assistir uma tela grande | Clique no quadro da transmissão (clique de novo ou no botão de grade para voltar) |
+| Aperte para falar | Configurações → Voz e vídeo → Modo de entrada |
 | Tela cheia | Passe o mouse no vídeo → botão no canto, ou dê dois cliques |
 | Voltar ao chat sem sair da chamada | Clique num canal de texto. A barra verde "Voz conectada" continua lá |
 | Criar / editar / excluir canais (admin) | Botão **+** ao lado de "Canais de texto/voz" / engrenagem e lixeira ao passar o mouse |

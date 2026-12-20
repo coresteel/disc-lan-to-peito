@@ -14,17 +14,28 @@ import { ICE_SERVERS } from './config.js';
 
 const SPEAKING_THRESHOLD = 0.03;
 
+// Qualidades da transmissão de tela (como no Discord)
+export const SCREEN_QUALITY = {
+  '720p30':  { label: '720p · 30 FPS',  width: 1280, height: 720,  fps: 30, bitrate: 2_500_000 },
+  '1080p30': { label: '1080p · 30 FPS', width: 1920, height: 1080, fps: 30, bitrate: 4_500_000 },
+  '1080p60': { label: '1080p · 60 FPS', width: 1920, height: 1080, fps: 60, bitrate: 8_000_000 },
+  source:    { label: 'Fonte · 60 FPS', width: 0,    height: 0,    fps: 60, bitrate: 10_000_000 },
+};
+
 export class Call {
   constructor({
     channelId, user, micOn = true, onUpdate, onError, onPeerJoin, onPeerLeave,
     micDeviceId = '', outputDeviceId = '', noiseSuppression = true, echoCancellation = true,
-    volumeFor = () => 1,
+    volumeFor = () => 1, ptt = false,
   }) {
     this.channelId = channelId;
     this.user = user;                 // { id, name }
     this.id = crypto.randomUUID();    // id desta sessão (permite a mesma conta em 2 abas)
     this.micOn = micOn;
     this.deafened = false;
+    this.ptt = ptt;                   // "aperte para falar": só transmite com a tecla pressionada
+    this.pttHeld = false;
+    this.screenQuality = SCREEN_QUALITY['1080p30'];
     this.micStream = null;
     this.camStream = null;
     this.screenStream = null;
@@ -131,7 +142,7 @@ export class Call {
   async openMic() {
     try {
       this.micStream = await this.getMic();
-      this.micStream.getAudioTracks().forEach((t) => { t.enabled = this.micOn; });
+      this.applyMicEnabled();
       this.addMeter('local', this.micStream, this.id);
       for (const peer of this.peers.values()) this.addStreamToPeer(peer, this.micStream);
       return true;
@@ -148,9 +159,33 @@ export class Call {
       if (!(await this.openMic())) { this.emit(); return; }
     } else {
       this.micOn = !this.micOn;
-      this.micStream.getAudioTracks().forEach((t) => { t.enabled = this.micOn; });
+      this.applyMicEnabled();
     }
     await this.publishState();
+    this.emit();
+  }
+
+  // Transmite só se o microfone estiver ligado e (sem push-to-talk ou com a tecla apertada)
+  transmitting() {
+    return this.micOn && !!this.micStream && (!this.ptt || this.pttHeld);
+  }
+
+  applyMicEnabled() {
+    const on = this.transmitting();
+    this.micStream?.getAudioTracks().forEach((t) => { t.enabled = on; });
+  }
+
+  setPtt(enabled) {
+    this.ptt = enabled;
+    this.pttHeld = false;
+    this.applyMicEnabled();
+    this.emit();
+  }
+
+  setPttHeld(held) {
+    if (!this.ptt || this.pttHeld === held) return;
+    this.pttHeld = held;
+    this.applyMicEnabled();
     this.emit();
   }
 
@@ -176,19 +211,25 @@ export class Call {
     this.emit();
   }
 
-  async toggleScreen() {
+  async toggleScreen(qualityKey) {
     if (this.screenStream) return this.stopScreen();
     if (!navigator.mediaDevices?.getDisplayMedia) {
       this.onError('Este navegador não permite compartilhar a tela. Use Chrome, Edge ou Firefox no computador.');
       return;
     }
+    const q = SCREEN_QUALITY[qualityKey] || this.screenQuality;
+    this.screenQuality = q;
+    const size = q.width ? { width: { ideal: q.width, max: q.width }, height: { ideal: q.height, max: q.height } } : {};
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 60 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: { frameRate: { ideal: q.fps, max: q.fps }, ...size },
         audio: true, // áudio do sistema/aba (Chrome/Edge)
+        systemAudio: 'include',
+        selfBrowserSurface: 'exclude',
       });
       const [video] = stream.getVideoTracks();
-      if (video && 'contentHint' in video) video.contentHint = 'detail'; // texto nítido
+      // 60 FPS (jogos/vídeos) prioriza fluidez; 30 FPS prioriza texto nítido
+      if (video && 'contentHint' in video) video.contentHint = q.fps >= 60 ? 'motion' : 'detail';
       video?.addEventListener('ended', () => this.stopScreen()); // botão "parar" do navegador
       this.screenStream = stream;
       for (const peer of this.peers.values()) this.addStreamToPeer(peer, stream);
@@ -214,6 +255,7 @@ export class Call {
   setDeafened(value) {
     this.deafened = value;
     for (const el of this.audioEls.values()) el.muted = value;
+    this.publishState();
   }
 
   // Troca o microfone (ou as opções de áudio) sem sair da chamada
@@ -229,7 +271,7 @@ export class Call {
     if (this.closed || !this.micStream) { fresh.getTracks().forEach((t) => t.stop()); return; }
     const [newTrack] = fresh.getAudioTracks();
     const [oldTrack] = this.micStream.getAudioTracks();
-    newTrack.enabled = this.micOn;
+    newTrack.enabled = this.transmitting();
     for (const peer of this.peers.values()) {
       const sender = oldTrack && peer.senders.get(oldTrack.id);
       if (!sender) continue;
@@ -267,6 +309,7 @@ export class Call {
       userId: this.user.id,
       name: this.user.name,
       mic: this.micOn && !!this.micStream,
+      deaf: this.deafened,
       micStreamId: this.micStream?.id ?? null,
       camStreamId: this.camStream?.id ?? null,
       screenStreamId: this.screenStream?.id ?? null,
@@ -281,7 +324,7 @@ export class Call {
   participants() {
     const list = [{
       id: this.id, userId: this.user.id, name: this.user.name, isLocal: true,
-      mic: this.micOn && !!this.micStream, cam: this.camStream, screen: this.screenStream,
+      mic: this.micOn && !!this.micStream, deaf: this.deafened, cam: this.camStream, screen: this.screenStream,
       speaking: this.speaking.has(this.id), connState: 'connected',
     }];
     if (!this.ch) return list;
@@ -290,7 +333,7 @@ export class Call {
       const m = metas[0];
       const peer = this.peers.get(key);
       list.push({
-        id: key, userId: m.userId, name: m.name, isLocal: false, mic: !!m.mic,
+        id: key, userId: m.userId, name: m.name, isLocal: false, mic: !!m.mic, deaf: !!m.deaf,
         cam: m.camStreamId ? peer?.streams.get(m.camStreamId) ?? null : null,
         screen: m.screenStreamId ? peer?.streams.get(m.screenStreamId) ?? null : null,
         speaking: this.speaking.has(key),
@@ -416,12 +459,13 @@ export class Call {
   // Tela compartilhada: prioriza nitidez e dá mais banda
   tuneScreenSender(sender) {
     try {
+      const q = this.screenQuality;
       const p = sender.getParameters();
       if (p.encodings?.length) {
-        p.encodings[0].maxBitrate = 4_000_000;
-        p.encodings[0].maxFramerate = 30;
+        p.encodings[0].maxBitrate = q.bitrate;
+        p.encodings[0].maxFramerate = q.fps;
       }
-      p.degradationPreference = 'maintain-resolution';
+      p.degradationPreference = q.fps >= 60 ? 'maintain-framerate' : 'maintain-resolution';
       sender.setParameters(p).catch(() => {});
     } catch { /* navegador sem suporte: usa o padrão */ }
   }
@@ -494,7 +538,7 @@ export class Call {
     const now = new Set();
     for (const m of this.meters.values()) {
       if (m.peerId === this.id) {
-        if (!this.micOn) continue;
+        if (!this.transmitting()) continue;
       } else {
         const meta = this.meta(m.peerId);
         if (!meta || !meta.mic || meta.micStreamId !== m.streamId) continue;

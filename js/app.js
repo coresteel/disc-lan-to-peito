@@ -1,6 +1,6 @@
 import { supabase, isConfigured } from './supabase.js';
 import { APP_NAME, SUPABASE_URL } from './config.js';
-import { Call } from './call.js';
+import { Call, SCREEN_QUALITY } from './call.js';
 import { icon, hydrateIcons } from './icons.js';
 import { renderMarkdown, isEmojiOnly } from './markdown.js';
 import { buildEmojiPicker, QUICK_REACTIONS } from './emoji.js';
@@ -49,12 +49,15 @@ const state = {
   lobbyReady: false,
   micOn: true,
   deafened: false,
+  micBeforeDeaf: true, // ao desensurdecer, o microfone volta como estava (igual ao Discord)
+  focusKey: null,      // quadro em destaque na chamada (null = automático, 'grid' = grade)
 };
 
 // Preferências deste navegador
 const PREFS_KEY = 'resenha:prefs';
 const prefs = {
   notify: false, sounds: true, micId: '', outId: '', noise: true, echo: true, volumes: {}, hideMembers: false,
+  ptt: false, pttKey: 'Backquote', pttLabel: "'", screenQuality: '1080p30',
   ...(() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })(),
 };
 function savePrefs() {
@@ -229,9 +232,13 @@ async function submitAuth(e) {
       await afterLogin(data.session);
     } else {
       if (username.length < 2) throw new Error('Escolha um nome de usuário com pelo menos 2 caracteres.');
+      const invite = pendingInvite();
       const { data, error } = await supabase.auth.signUp({
         email, password,
-        options: { data: { username }, emailRedirectTo: location.origin + location.pathname },
+        options: {
+          data: invite ? { username, invite } : { username },
+          emailRedirectTo: location.origin + location.pathname,
+        },
       });
       if (error) throw error;
       if (data.session) {
@@ -258,8 +265,160 @@ async function afterLogin(session) {
     return;
   }
   state.profile = profile;
-  if (profile.status !== 'approved') return showWaiting(profile.status);
+  if (profile.status === 'pending' && pendingInvite()) await redeemInvite(pendingInvite());
+  if (state.profile.status !== 'approved') return showWaiting(state.profile.status);
+  setPendingInvite(null);
   await startApp();
+}
+
+// =====================================================================
+// Convites
+// =====================================================================
+const INVITE_KEY = 'resenha:invite';
+const inviteUrl = (code) => `${location.origin}${location.pathname}?invite=${code}`;
+// aceita o link inteiro ou só o código
+const parseInvite = (text = '') => String(text).trim().match(/(?:invite=)?([a-z0-9]{6,16})\/?$/i)?.[1].toLowerCase() || null;
+
+function pendingInvite() {
+  try { return localStorage.getItem(INVITE_KEY); } catch { return null; }
+}
+function setPendingInvite(code) {
+  try { code ? localStorage.setItem(INVITE_KEY, code) : localStorage.removeItem(INVITE_KEY); } catch { /* sem armazenamento */ }
+}
+
+// Guarda o convite do link (?invite=...) e limpa a barra de endereço
+function captureInviteFromUrl() {
+  const url = new URL(location.href);
+  const code = parseInvite(url.searchParams.get('invite') || '');
+  if (!code) return;
+  setPendingInvite(code);
+  url.searchParams.delete('invite');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
+}
+
+async function showInviteBanner() {
+  const code = pendingInvite();
+  const box = $('#invite-banner');
+  if (!code) return box.classList.add('hidden');
+  const { data, error } = await supabase.rpc('invite_info', { c: code });
+  const info = data?.[0];
+  if (error || !info?.valid) {
+    setPendingInvite(null);
+    box.className = 'invite-banner error';
+    box.textContent = 'Este convite expirou ou não é válido. Peça um link novo para quem te convidou.';
+    return;
+  }
+  const pic = typeof info.inviter_avatar === 'string' && info.inviter_avatar.startsWith(PUBLIC_PREFIX)
+    ? `<img src="${esc(info.inviter_avatar)}" alt="">` : esc(info.inviter.charAt(0).toUpperCase());
+  box.className = 'invite-banner';
+  box.innerHTML = `<span class="avatar">${pic}</span>
+    <div><small>${esc(info.inviter)} te convidou para entrar no</small><strong>${esc(APP_NAME)}</strong></div>`;
+  setAuthMode('signup');
+}
+
+// Conta "aguardando aprovação" + convite válido = liberada na hora
+async function redeemInvite(code) {
+  const { data, error } = await supabase.rpc('redeem_invite', { c: code });
+  if (error || !data) {
+    setPendingInvite(null);
+    return false;
+  }
+  setPendingInvite(null);
+  const { data: fresh } = await supabase.from('profiles').select('*').eq('id', state.user.id).maybeSingle();
+  if (fresh) state.profile = fresh;
+  return true;
+}
+
+async function useInviteFromWaiting(e) {
+  e.preventDefault();
+  const code = parseInvite($('#waiting-invite-input').value);
+  if (!code) return toast('Cole o link do convite (ou só o código).', 'error');
+  if (!(await redeemInvite(code)) || state.profile.status !== 'approved') {
+    return toast('Convite inválido, expirado ou já usado o máximo de vezes.', 'error');
+  }
+  clearInterval(waitTimer);
+  toast('Convite aceito. Bem-vindo!');
+  await startApp();
+}
+
+async function openInviteDialog() {
+  $('#invite-dialog').showModal();
+  await createInvite();
+}
+
+async function createInvite() {
+  const input = $('#invite-link');
+  input.value = '';
+  input.placeholder = 'Gerando link…';
+  const hours = $('#invite-hours').value;
+  const uses = $('#invite-uses').value;
+  const { data, error } = await supabase.rpc('create_invite', {
+    hours: hours ? Number(hours) : null,
+    max_uses: uses ? Number(uses) : null,
+  });
+  if (error) {
+    input.placeholder = 'Não foi possível gerar o link';
+    if (/create_invite|function/i.test(error.message)) {
+      toast('Banco desatualizado: rode o supabase/schema.sql de novo no Supabase para liberar os convites.', 'error');
+    } else toast('Erro: ' + error.message, 'error');
+    return;
+  }
+  input.value = inviteUrl(data);
+  renderInvites();
+}
+
+async function copyInvite() {
+  const link = $('#invite-link').value;
+  if (!link) return;
+  try { await navigator.clipboard.writeText(link); } catch {
+    $('#invite-link').select();
+    document.execCommand?.('copy');
+  }
+  const b = $('#invite-copy');
+  b.textContent = 'Copiado!';
+  b.classList.add('ok');
+  setTimeout(() => { b.textContent = 'Copiar'; b.classList.remove('ok'); }, 1500);
+}
+
+function timeLeft(iso) {
+  if (!iso) return 'nunca expira';
+  const ms = new Date(iso) - Date.now();
+  const h = Math.round(ms / 3600000);
+  if (h >= 48) return `expira em ${Math.round(h / 24)} dias`;
+  if (h >= 1) return `expira em ${h} h`;
+  return `expira em ${Math.max(1, Math.round(ms / 60000))} min`;
+}
+
+async function renderInvites() {
+  const box = $('#invite-list');
+  const { data, error } = await supabase.from('invites')
+    .select('code, created_by, max_uses, uses, expires_at, created_at')
+    .order('created_at', { ascending: false }).limit(50);
+  if (error) { box.innerHTML = `<p class="muted small">${esc(error.message)}</p>`; return; }
+  const now = Date.now();
+  const live = data.filter((i) => (!i.expires_at || new Date(i.expires_at) > now) && (i.max_uses == null || i.uses < i.max_uses));
+  box.innerHTML = live.map((i) => `
+    <div class="invite-row" data-code="${esc(i.code)}">
+      <code>${esc(i.code)}</code>
+      <small class="muted">${i.created_by !== state.user.id ? `de ${esc(nameOf(i.created_by))} · ` : ''}${i.uses}${i.max_uses ? `/${i.max_uses}` : ''} uso(s) · ${timeLeft(i.expires_at)}</small>
+      <button class="btn ghost small" data-act="copy">Copiar</button>
+      <button class="btn danger small" data-act="revoke">Revogar</button>
+    </div>`).join('') || '<p class="muted small">Nenhum convite ativo.</p>';
+}
+
+async function onInviteListClick(e) {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const code = b.closest('.invite-row').dataset.code;
+  if (b.dataset.act === 'copy') {
+    navigator.clipboard?.writeText(inviteUrl(code)).then(() => toast('Link copiado!')).catch(() => {});
+    return;
+  }
+  b.disabled = true;
+  const { error } = await supabase.from('invites').delete().eq('code', code);
+  if (error) toast('Erro: ' + error.message, 'error');
+  if ($('#invite-link').value.endsWith(code)) $('#invite-link').value = '';
+  renderInvites();
 }
 
 let waitTimer;
@@ -272,6 +431,7 @@ function showWaiting(status) {
     ? 'Sua conta foi bloqueada por um administrador.'
     : `Olá, ${state.profile.username}! Sua conta foi criada, mas um administrador precisa liberar o seu acesso. Esta tela atualiza sozinha.`;
   $('#waiting-check').classList.toggle('hidden', blocked);
+  $('#waiting-invite').classList.toggle('hidden', blocked);
   $('.waiting-icon').textContent = blocked ? '🚫' : '⏳';
   if (!blocked) waitTimer = setInterval(checkApproval, 10000);
 }
@@ -462,7 +622,9 @@ function trackLobby() {
     status: status === 'invisible' ? 'online' : status,
     invisible: status === 'invisible',
     voice: state.call?.channelId ?? null,
-    mic: state.call ? state.call.micOn && !!state.call.micStream : state.micOn,
+    mic: micIsOn(),
+    deaf: state.deafened,
+    cam: !!state.call?.camStream,
     screen: !!state.call?.screenStream,
   }).catch(() => {});
 }
@@ -614,11 +776,16 @@ function renderVoiceMembers() {
   for (const metas of Object.values(ps)) {
     for (const m of metas) if (m.voice) (byChannel[m.voice] ||= []).push(m);
   }
+  // quem está falando só é conhecido na sala em que você está
+  const talking = new Set(state.call?.participants().filter((p) => p.speaking).map((p) => p.userId) || []);
   for (const li of $$('#voice-channels .channel')) {
     const ul = li.querySelector('.voice-members');
-    ul.innerHTML = (byChannel[li.dataset.id] || []).map((m) => `
-      <li>${avatar(m.userId, m.name, 'xs')}<span class="vm-name">${esc(m.name)}</span>
-        ${m.mic === false ? icon('mic-off') : ''}${m.screen ? '<span class="live">AO VIVO</span>' : ''}</li>`).join('');
+    const here = li.dataset.id === state.call?.channelId;
+    const html = (byChannel[li.dataset.id] || []).map((m) => `
+      <li class="${here && talking.has(m.userId) ? 'speaking' : ''}" data-uid="${esc(m.userId)}">
+        ${avatar(m.userId, m.name, 'xs')}<span class="vm-name">${esc(m.name)}</span>
+        <span class="vm-icons">${m.cam ? `<span class="vm-cam">${icon('video')}</span>` : ''}${m.screen ? '<span class="live">AO VIVO</span>' : ''}${m.deaf ? icon('headphones-off') : m.mic === false ? icon('mic-off') : ''}</span></li>`).join('');
+    if (ul.dataset.html !== html) { ul.innerHTML = html; ul.dataset.html = html; }
   }
 }
 
@@ -1563,6 +1730,7 @@ function openSettings(tab = 'account') {
   $('#set-sounds').checked = prefs.sounds;
   $('#set-notify').checked = prefs.notify && 'Notification' in window && Notification.permission === 'granted';
   $('#set-out-field').classList.toggle('hidden', !('setSinkId' in HTMLMediaElement.prototype));
+  renderPttSettings();
   showSettingsTab(tab);
   fillDevices();
   $('#settings-dialog').showModal();
@@ -1669,6 +1837,7 @@ async function joinVoice(ch) {
     noiseSuppression: prefs.noise,
     echoCancellation: prefs.echo,
     volumeFor: (uid) => (prefs.volumes[uid] ?? 100) / 100,
+    ptt: prefs.ptt,
     onUpdate: renderCall,
     onError: (m) => toast(m, 'error'),
     onPeerJoin: () => beep(true),
@@ -1702,6 +1871,7 @@ async function leaveVoice(goBack = true) {
   await call.leave();
   $('#call-grid').innerHTML = '';
   tiles.clear();
+  state.focusKey = null;
   updateVoiceBar();
   trackLobby();
   beep(false);
@@ -1725,6 +1895,8 @@ function updateVoiceBar() {
   renderMe();
 }
 
+const micIsOn = () => (state.call ? state.call.micOn && !!state.call.micStream : state.micOn);
+
 function setBtn(sel, ic, cls, title, base) {
   const b = $(sel);
   const key = ic + '|' + cls;
@@ -1737,7 +1909,7 @@ function setBtn(sel, ic, cls, title, base) {
 }
 
 function updateMeButtons() {
-  const micOn = state.call ? state.call.micOn && !!state.call.micStream : state.micOn;
+  const micOn = micIsOn();
   setBtn('#btn-mic', micOn ? 'mic' : 'mic-off', micOn ? '' : 'off', micOn ? 'Silenciar microfone (Ctrl+Shift+M)' : 'Ativar microfone (Ctrl+Shift+M)', 'icon-btn');
   setBtn('#btn-deafen', state.deafened ? 'headphones-off' : 'headphones', state.deafened ? 'off' : '',
     state.deafened ? 'Ativar áudio (Ctrl+Shift+D)' : 'Desativar áudio (Ctrl+Shift+D)', 'icon-btn');
@@ -1749,24 +1921,108 @@ function updateCallControls() {
   const mic = c.micOn && !!c.micStream;
   setBtn('#cc-mic', mic ? 'mic' : 'mic-off', mic ? '' : 'off', mic ? 'Silenciar' : 'Ativar microfone', 'ctrl');
   setBtn('#cc-cam', c.camStream ? 'video' : 'video-off', c.camStream ? 'on' : '', c.camStream ? 'Desligar câmera' : 'Ligar câmera', 'ctrl');
-  setBtn('#cc-screen', 'screen', c.screenStream ? 'on' : '', c.screenStream ? 'Parar de compartilhar' : 'Compartilhar tela', 'ctrl');
+  setBtn('#cc-screen', 'screen', c.screenStream ? 'on' : '', c.screenStream ? 'Parar de transmitir' : 'Transmitir tela', 'ctrl');
+  setBtn('#vb-cam', c.camStream ? 'video' : 'video-off', c.camStream ? 'on' : '', c.camStream ? 'Desligar câmera' : 'Ligar câmera', 'vb-btn');
+  setBtn('#vb-screen', 'screen', c.screenStream ? 'on' : '', c.screenStream ? 'Parar de transmitir' : 'Transmitir tela', 'vb-btn');
+  const st = $('#vb-status');
+  const parts = c.participants();
+  const bad = parts.some((p) => !p.isLocal && ['failed', 'disconnected'].includes(p.connState));
+  const connecting = !c.ch || parts.some((p) => !p.isLocal && ['new', 'connecting'].includes(p.connState));
+  st.textContent = bad ? 'Conexão instável' : connecting ? 'Conectando…' : 'Voz conectada';
+  st.className = bad ? 'warn' : connecting ? 'muted' : 'ok';
 }
 
 async function toggleMic() {
+  const turningOn = !micIsOn();
   if (state.call) {
     await state.call.toggleMic();
     state.micOn = state.call.micOn;
   } else {
     state.micOn = !state.micOn;
   }
+  // como no Discord: ligar o microfone também tira o "ensurdecer"
+  if (turningOn && state.deafened && micIsOn()) setDeafened(false);
   updateMeButtons();
   trackLobby();
 }
 
-function toggleDeafen() {
-  state.deafened = !state.deafened;
-  state.call?.setDeafened(state.deafened);
+function setDeafened(value) {
+  state.deafened = value;
+  state.call?.setDeafened(value);
   updateMeButtons();
+  trackLobby();
+  state.call?.emit();
+}
+
+// Ensurdecer também silencia o microfone; ao voltar, o microfone fica como estava
+async function toggleDeafen() {
+  if (!state.deafened) {
+    state.micBeforeDeaf = micIsOn();
+    setDeafened(true);
+    if (micIsOn()) await toggleMic();
+  } else {
+    setDeafened(false);
+    if (state.micBeforeDeaf && !micIsOn()) await toggleMic();
+  }
+  sfx(state.deafened ? 'leave' : 'join');
+}
+
+// Botão de transmitir: escolhe a qualidade antes (como no Discord)
+function onScreenButton(anchor) {
+  const c = state.call;
+  if (!c) return;
+  if (c.screenStream) { c.stopScreen(); return; }
+  const hint = { '720p30': 'Economiza internet', '1080p30': 'Ideal para textos e programas',
+    '1080p60': 'Ideal para jogos e vídeos', source: 'Máxima qualidade (precisa de internet boa)' };
+  const el = document.createElement('div');
+  el.className = 'menu';
+  el.innerHTML = `<div class="menu-title">Qualidade da transmissão</div>` +
+    Object.entries(SCREEN_QUALITY).map(([k, q]) => `
+      <button data-q="${k}" class="${prefs.screenQuality === k ? 'active' : ''}">${icon('screen')}
+        <span><strong>${q.label}</strong><small>${hint[k]}</small></span></button>`).join('') +
+    `<small class="menu-hint">Para enviar o som, marque "Compartilhar áudio" na janela que o navegador abrir.</small>`;
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-q]');
+    if (!b) return;
+    prefs.screenQuality = b.dataset.q;
+    savePrefs();
+    closePopover();
+    c.toggleScreen(b.dataset.q);
+  });
+  openPopover(el, anchor);
+}
+
+// "Aperte para falar"
+const isTypingTarget = (t) => t?.closest?.('input, textarea, select, [contenteditable="true"]');
+function onPttKey(e, down) {
+  if (!prefs.ptt || !state.call || e.code !== prefs.pttKey) return;
+  if (down && e.repeat) { if (!isTypingTarget(e.target)) e.preventDefault(); return; }
+  if (!isTypingTarget(e.target)) e.preventDefault();
+  state.call.setPttHeld(down);
+}
+
+function renderPttSettings() {
+  $('#set-mode-ptt').checked = prefs.ptt;
+  $('#set-mode-vad').checked = !prefs.ptt;
+  $('#set-ptt-row').classList.toggle('hidden', !prefs.ptt);
+  $('#set-ptt-key').textContent = prefs.pttLabel || prefs.pttKey;
+}
+
+function recordPttKey() {
+  const b = $('#set-ptt-key');
+  b.textContent = 'Pressione uma tecla…';
+  const onKey = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    document.removeEventListener('keydown', onKey, true);
+    if (e.key !== 'Escape') {
+      prefs.pttKey = e.code;
+      prefs.pttLabel = e.key === ' ' ? 'Espaço' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      savePrefs();
+    }
+    renderPttSettings();
+  };
+  document.addEventListener('keydown', onKey, true);
 }
 
 function openVolume(userId, name, anchor) {
@@ -1795,8 +2051,9 @@ function renderCall() {
   updateCallControls();
   updateMeButtons();
   // mantém a barra lateral (quem está na sala) sincronizada
-  const lobbyKey = `${c.micOn}|${!!c.micStream}|${!!c.screenStream}`;
+  const lobbyKey = `${c.micOn}|${!!c.micStream}|${!!c.screenStream}|${!!c.camStream}|${c.deafened}`;
   if (lobbyKey !== lastLobbyKey) { lastLobbyKey = lobbyKey; trackLobby(); }
+  renderVoiceMembers();
   if (state.view !== 'call') return;
 
   const grid = $('#call-grid');
@@ -1808,32 +2065,59 @@ function renderCall() {
   const keys = new Set(wanted.map((w) => w.key));
   for (const [k, el] of tiles) if (!keys.has(k)) { el.remove(); tiles.delete(k); }
 
+  // Destaque: o que a pessoa clicou; senão, a primeira transmissão de tela (de outra pessoa, se houver)
+  let focus = null;
+  if (state.focusKey !== 'grid') {
+    focus = keys.has(state.focusKey) ? state.focusKey
+      : (wanted.find((w) => w.kind === 'screen' && !w.p.isLocal) || wanted.find((w) => w.kind === 'screen'))?.key ?? null;
+  }
+  if (focus) wanted.sort((a, b) => (b.key === focus) - (a.key === focus));
+
   wanted.forEach((w, i) => {
     let el = tiles.get(w.key);
-    if (!el) { el = createTile(w.kind); tiles.set(w.key, el); }
+    if (!el) { el = createTile(w.kind, w.key); tiles.set(w.key, el); }
     updateTile(el, w);
+    el.classList.toggle('focused', w.key === focus);
     if (grid.children[i] !== el) {
       grid.insertBefore(el, grid.children[i] || null);
       const v = el.querySelector('video');
       if (v.srcObject) v.play().catch(() => {});
     }
   });
-  grid.classList.toggle('has-screen', wanted.some((w) => w.kind === 'screen'));
+  grid.classList.toggle('focus', !!focus);
   grid.dataset.count = wanted.length;
+  const gridBtn = $('#cc-grid');
+  setBtn('#cc-grid', focus ? 'grid' : 'eye', '', focus ? 'Ver todos em grade' : 'Destacar transmissão', 'ctrl');
+  gridBtn.classList.toggle('hidden', wanted.length < 2);
 }
 
-function createTile(kind) {
+// Clicar num quadro deixa ele em destaque; clicar de novo volta para a grade
+function toggleFocus(key) {
+  const el = tiles.get(key);
+  state.focusKey = el?.classList.contains('focused') ? 'grid' : key;
+  renderCall();
+}
+
+function toggleGridView() {
+  const focused = [...tiles.values()].some((el) => el.classList.contains('focused'));
+  state.focusKey = focused ? 'grid' : null;
+  renderCall();
+}
+
+function createTile(kind, key) {
   const el = document.createElement('div');
   el.className = `tile ${kind}`;
   el.innerHTML = `
     <video autoplay playsinline muted></video>
     <div class="tile-avatar"></div>
+    ${kind === 'screen' ? '<span class="live tile-live">AO VIVO</span>' : ''}
     <div class="tile-label"><span class="tile-mic"></span><span class="tile-name"></span><span class="tile-state"></span></div>
     <button class="tile-vol" title="Volume desta pessoa">${icon('volume')}</button>
     <button class="tile-full" title="Tela cheia">${icon('maximize')}</button>`;
   const full = () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.());
   el.querySelector('.tile-full').addEventListener('click', full);
   el.querySelector('.tile-vol').addEventListener('click', (e) => openVolume(el.dataset.uid, el.dataset.name, e.currentTarget));
+  el.addEventListener('click', (e) => { if (!e.target.closest('button') && !document.fullscreenElement) toggleFocus(key); });
   el.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) full(); });
   return el;
 }
@@ -1858,8 +2142,11 @@ function updateTile(el, { p, kind, stream }) {
   el.querySelector('.tile-name').textContent = kind === 'screen' ? `Tela de ${p.name}${you}` : `${p.name}${you}`;
 
   const mic = el.querySelector('.tile-mic');
-  const micHtml = kind === 'user' && !p.mic ? icon('mic-off') : '';
-  if (mic.dataset.v !== String(!!micHtml)) { mic.innerHTML = micHtml; mic.dataset.v = String(!!micHtml); }
+  const micKey = kind !== 'user' ? '' : p.deaf ? 'deaf' : !p.mic ? 'mute' : '';
+  if (mic.dataset.v !== micKey) {
+    mic.innerHTML = micKey === 'deaf' ? icon('headphones-off') : micKey === 'mute' ? icon('mic-off') : '';
+    mic.dataset.v = micKey;
+  }
 
   el.querySelector('.tile-state').textContent = p.isLocal ? '' : ({
     new: 'conectando…', connecting: 'conectando…', disconnected: 'reconectando…', failed: 'sem conexão',
@@ -1877,6 +2164,15 @@ function bindUI() {
   $('#auth-form').addEventListener('submit', submitAuth);
   $('#waiting-check').addEventListener('click', checkApproval);
   $('#waiting-logout').addEventListener('click', logout);
+  $('#waiting-invite').addEventListener('submit', useInviteFromWaiting);
+
+  // convites
+  $('#btn-invite').addEventListener('click', openInviteDialog);
+  $('#invite-copy').addEventListener('click', copyInvite);
+  $('#invite-new').addEventListener('click', createInvite);
+  $('#invite-hours').addEventListener('change', createInvite);
+  $('#invite-uses').addEventListener('change', createInvite);
+  $('#invite-list').addEventListener('click', onInviteListClick);
 
   // painel do usuário
   $('#btn-mic').addEventListener('click', toggleMic);
@@ -2017,15 +2313,31 @@ function bindUI() {
     prefs.echo = e.target.checked; savePrefs();
     state.call?.updateMic({ echoCancellation: prefs.echo });
   });
+  $$('input[name="set-mode"]').forEach((r) => r.addEventListener('change', (e) => {
+    prefs.ptt = e.target.value === 'ptt';
+    savePrefs();
+    state.call?.setPtt(prefs.ptt);
+    renderPttSettings();
+  }));
+  $('#set-ptt-key').addEventListener('click', recordPttKey);
   $('#set-sounds').addEventListener('change', (e) => { prefs.sounds = e.target.checked; savePrefs(); });
   $('#set-notify').addEventListener('change', onNotifyToggle);
 
   // chamada
   $('#cc-mic').addEventListener('click', toggleMic);
   $('#cc-cam').addEventListener('click', () => state.call?.toggleCam());
-  $('#cc-screen').addEventListener('click', () => state.call?.toggleScreen());
+  $('#cc-screen').addEventListener('click', (e) => onScreenButton(e.currentTarget));
+  $('#cc-grid').addEventListener('click', toggleGridView);
   $('#cc-leave').addEventListener('click', () => leaveVoice());
   $('#vb-leave').addEventListener('click', () => leaveVoice());
+  $('#vb-cam').addEventListener('click', () => state.call?.toggleCam());
+  $('#vb-screen').addEventListener('click', (e) => onScreenButton(e.currentTarget));
+  $('#vb-info').addEventListener('click', () => { if (state.callChannel) openCallView(state.callChannel); });
+
+  // aperte para falar
+  document.addEventListener('keydown', (e) => onPttKey(e, true));
+  document.addEventListener('keyup', (e) => onPttKey(e, false));
+  window.addEventListener('blur', () => state.call?.setPttHeld(false));
 
   // atalhos de teclado
   document.addEventListener('keydown', (e) => {
@@ -2050,6 +2362,7 @@ async function init() {
   $$('.brand-logo').forEach((e) => { e.textContent = APP_NAME.charAt(0).toUpperCase(); });
   hydrateIcons();
   bindUI();
+  captureInviteFromUrl();
 
   if (!isConfigured) {
     showScreen('auth-screen');
@@ -2061,7 +2374,7 @@ async function init() {
   try {
     const { data: { session } } = await supabase.auth.getSession();
     if (session) await afterLogin(session);
-    else showScreen('auth-screen');
+    else { showScreen('auth-screen'); showInviteBanner(); }
   } catch (e) {
     showScreen('auth-screen');
     authMsg('Erro ao conectar ao Supabase: ' + (e?.message || e), 'error');
