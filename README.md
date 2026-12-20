@@ -16,6 +16,9 @@ App estilo Discord, simples e direto:
 - **Perfil**: foto, "sobre mim", status (Disponível, Ausente, Não perturbe, Invisível) e status personalizado; fica "Ausente" sozinho depois de 10 min parado
 - **Voz**: volume individual de cada pessoa, escolha do microfone e da saída de áudio, supressão de ruído e atalhos (`Ctrl+Shift+M` / `Ctrl+Shift+D`)
 - Admin pode editar o nome e o **tópico** dos canais
+- **Convites**: qualquer membro gera um link (com validade e limite de usos); quem cria a conta por ele entra **já liberado**, sem esperar o admin
+- **Transmissão de tela** com escolha de qualidade (720p, 1080p, 1080p 60 FPS ou Fonte), **modo foco** (clique numa tela para assistir grande) e selo "AO VIVO"
+- **Aperte para falar** (push-to-talk) com tecla configurável; ensurdecer também silencia o microfone (como no Discord) e aparece para os outros
 
 > **Atualizando de uma versão anterior?** Rode o `supabase/schema.sql` inteiro de novo no SQL Editor. Ele só acrescenta o que falta (tabelas, colunas, regras e o armazenamento de arquivos) e não apaga nada.
 
